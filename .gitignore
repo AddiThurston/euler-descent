@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+logs/
+
+slides/*
+!/slides/learning_to_fall.pdf
+!/slides/learning_to_fall.pptx
