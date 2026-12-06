@@ -1,0 +1,159 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../figures/}{figures/}}
+
+\title{Learning to Fall: Gradient Descent as Euler's Method\\and Momentum as a Damped Spring}
+\author{Addison Thurston\\[2pt]
+\small MATH 3550 Differential Equations, Honors Contract\\
+\small Saint Louis University, Dr.\ Cody Gilbert}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\section{Motivation}
+
+Almost every modern machine learning model is trained with gradient descent \cite{dlbook}. The model has a long list of numbers (its parameters), a loss function $L$ measures how wrong the model is, and each step moves the parameters a small distance opposite the gradient $\nabla L$. The size of that step is called the learning rate, and choosing it is a massive headache. If it is too small, training crawls, and if it is too big, the loss blows up.
+
+When I first learned about gradient descent, the learning rate was presented as a knob you tune by trial and error. However, I think it makes a lot more sense as a differential equations problem. In this paper, I argue that gradient descent is exactly Euler's method applied to an ODE called the gradient flow, so the limit on the learning rate is the Euler stability condition from \S8.1 of our textbook \cite{bbm}. Furthermore, I argue that the popular ``momentum'' method is a discretized damped spring from \S4.4, and that the best momentum is the one that makes the spring critically damped. To show this, I built a small Python simulator of a ball rolling in a bowl and used it to make every figure in this paper.
+
+\section{Gradient flow and linearization}
+
+Imagine the graph of the loss as a hilly surface and the parameters $x \in \mathbb{R}^n$ as a marble on it. If the marble always moves straight downhill, it satisfies the autonomous system
+\begin{equation}
+  x' = -\nabla L(x),
+  \label{eq:flow}
+\end{equation}
+called the \emph{gradient flow}. Its equilibria are the points where $\nabla L(x^*) = 0$, which are exactly the critical points of the loss, and by the chain rule $\frac{d}{dt}L(x(t)) = -\|\nabla L(x)\|^2 \le 0$, so the marble never rolls uphill.
+
+To classify the equilibria, I used the same idea as \S7.2 on almost linear systems. Near $x^*$, Taylor's theorem gives $\nabla L(x) \approx H(x - x^*)$, where $H$ is the Hessian of $L$, so the flow is approximately the linear system $x' = -H(x - x^*)$ from Chapter~3. Since $H$ is symmetric, its eigenvalues $\lambda_i$ are real, and the system's eigenvalues are $-\lambda_i$. Thus, a minimum of the loss (every $\lambda_i > 0$) is an asymptotically stable node, and a saddle of the loss is a saddle of the system. Figure~\ref{fig:phase} shows this for $L = \tfrac14 x^4 - \tfrac12 x^2 + \tfrac12 y^2$, which has minima at $(\pm1, 0)$ and a saddle at the origin.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.36\textwidth]{phase_portrait.png}
+  \caption{Phase portrait of the gradient flow for $L = \tfrac14 x^4 - \tfrac12 x^2 + \tfrac12 y^2$: the direction field (light arrows) and several solution curves.}
+  \label{fig:phase}
+\end{figure}
+
+For the rest of the paper, I use a quadratic bowl $L(x) = \tfrac12 x^{\mathsf T} A x$ with $A$ symmetric and positive definite, so the gradient flow is exactly $x' = -Ax$. Even though real losses are not quadratic, the linearization says every loss looks like one of these bowls close to a minimum, so this is the case that matters at the end of training.
+
+\section{Gradient descent is Euler's method}
+
+Gradient descent updates the parameters by $x_{k+1} = x_k - h\nabla L(x_k)$, where $h$ is the learning rate. Euler's method for $x' = f(x)$ is $x_{k+1} = x_k + h f(x_k)$, so gradient descent is just Euler's method on the gradient flow, and the learning rate is the step size.
+
+\paragraph{The stability condition.} On the test equation $x' = -\lambda x$ with $\lambda > 0$, Euler's method gives $x_k = (1 - h\lambda)^k x_0$. This goes to zero if and only if $|1 - h\lambda| < 1$, which means
+\begin{equation}
+  0 < h < \frac{2}{\lambda}.
+  \label{eq:stab}
+\end{equation}
+For $h < 1/\lambda$ the iterates decay smoothly, for $1/\lambda < h < 2/\lambda$ they flip sign but still shrink, and for $h > 2/\lambda$ they blow up, even though the ODE itself is perfectly stable. On the bowl, the eigenvectors of $A$ split the problem into one of these scalar problems per eigenvalue, so the real limit is $h < 2/\lambda_{\max}$. Figure~\ref{fig:lr} shows this for $A = \mathrm{diag}(1, 25)$, where the limit is $0.08$. At $h = 0.075$ the steep direction overshoots on every step (its factor is $-0.875$) but settles, while at $h = 0.085$ the factor is $-1.125$ and the path bounces out of the frame.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{lr_stability.png}
+  \caption{Gradient descent on $L = \tfrac12(x^2 + 25y^2)$ from $(4,2)$ for 30 steps, over the level curves of the loss. The dashed curve is the exact gradient flow. The stability limit is $h < 0.08$.}
+  \label{fig:lr}
+\end{figure}
+
+\paragraph{Stiffness.} The step size is capped by the \emph{largest} eigenvalue, but the time to reach the minimum is set by the \emph{smallest} one, since the slow direction decays like $(1 - h\lambda_{\min})^k$. Even with the best fixed step, $h = 2/(\lambda_{\min} + \lambda_{\max})$, the error only shrinks by $(\kappa - 1)/(\kappa + 1)$ per step, where $\kappa = \lambda_{\max}/\lambda_{\min}$ is the condition number. This is exactly a \emph{stiff} equation: one component dies off almost instantly, yet it still forces every Euler step to be tiny. In my simulator, a round bowl ($\kappa = 2$) gets the loss below $10^{-3}$ in 5 steps, while a stretched one ($\kappa = 25$) zigzags across the valley and takes 69. As such, an ill-conditioned loss is a stiff gradient flow.
+
+\section{Momentum is a damped spring}
+
+The most common fix for zigzagging is Polyak's ``heavy ball'' momentum \cite{polyak}, which keeps a velocity $v$:
+\begin{equation}
+  v_{k+1} = \beta v_k - h \nabla L(x_k), \qquad x_{k+1} = x_k + v_{k+1},
+  \label{eq:hb}
+\end{equation}
+where $0 \le \beta < 1$ is how much of the old velocity is kept. Qian \cite{qian} pointed out that this is a mechanical vibration problem, and I wanted to see that with the tools from this course.
+
+\paragraph{The continuous model.} Eliminating $v$ and dividing by $h$ gives
+\[
+  \frac{x_{k+1} - 2x_k + x_{k-1}}{h} + \frac{1 - \beta}{\sqrt h}\cdot\frac{x_k - x_{k-1}}{\sqrt h} + \nabla L(x_k) = 0 .
+\]
+If each iteration is a time step of length $\sqrt h$, the first term approximates $x''$ and the second is a constant times $x'$. Therefore, heavy ball is a discretization of
+\begin{equation}
+  x'' + \gamma x' + \nabla L(x) = 0, \qquad \gamma = \frac{1 - \beta}{\sqrt h},
+  \label{eq:spring}
+\end{equation}
+which is a unit mass with friction $\gamma$ rolling on the loss. On the bowl, each eigen-direction becomes the damped spring $u'' + \gamma u' + \lambda u = 0$ from \S4.4, with $\lambda$ as the spring constant. Thus, a small $\beta$ means heavy friction (the ball creeps), and a $\beta$ near 1 means almost none (the ball sloshes back and forth).
+
+\paragraph{The discrete version.} Since the algorithm takes finite steps, I also worked out the exact answer. In one eigen-direction, the update is the recurrence $x_{k+1} = (1 + \beta - h\lambda)x_k - \beta x_{k-1}$, and guessing $x_k = r^k$ gives the characteristic equation
+\begin{equation}
+  r^2 - (1 + \beta - h\lambda)\,r + \beta = 0 .
+  \label{eq:char}
+\end{equation}
+The three cases from \S4.3 show up again. Complex roots have $|r| = \sqrt\beta$ and spiral in (underdamped), two real roots creep in (overdamped), and the boundary is a repeated root at
+\begin{equation}
+  \beta_{\text{crit}} = \bigl(1 - \sqrt{h\lambda}\bigr)^2, \qquad r = 1 - \sqrt{h\lambda}.
+  \label{eq:crit}
+\end{equation}
+This agrees with the continuous condition $\gamma = 2\sqrt\lambda$, which gives $\beta = 1 - 2\sqrt{h\lambda}$, up to the small $h\lambda$ term. The important part is the rate: gradient descent shrinks by $1 - h\lambda$ per step, but critical momentum shrinks by $1 - \sqrt{h\lambda}$, which is much faster when $h\lambda$ is small.
+
+\paragraph{Results.} A real loss has many eigenvalues, so I tuned $\beta$ to $\lambda_{\min}$, since the slow direction is what holds everything up. On $\mathrm{diag}(1, 25)$ with $h = 0.07$, this gives $\beta_{\text{crit}} \approx 0.54$, and the slow direction shrinks by $0.735$ per step instead of $0.93$. Conveniently, the steep direction ends up underdamped with roots of size $\sqrt\beta \approx 0.735$, so neither direction holds the other back. Figure~\ref{fig:mompath} compares the runs. Gradient descent needs 62 steps to get the loss below $10^{-3}$, and overdamped momentum ($\beta = 0.3$) needs 41. Underdamped momentum ($\beta = 0.9$) is actually worse than no momentum at all, because it circles the minimum and needs 108 steps. The critically damped run needs only 21. As such, more momentum is not automatically better, and the best momentum is the same as the best shock absorber: critically damped.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.62\textwidth]{momentum_paths.png}
+  \caption{Gradient descent and heavy ball momentum on $L = \tfrac12(x^2 + 25y^2)$ from $(4,2)$, 60 steps at $h = 0.07$. The critical $\beta \approx 0.54$ comes from \eqref{eq:crit} with $\lambda = 1$.}
+  \label{fig:mompath}
+\end{figure}
+
+\section{Real training and the limits of the analogy}
+
+It seems fair to object that a bowl is a toy. Even so, Cohen et al.\ \cite{cohen} tracked the sharpness (the largest Hessian eigenvalue) while training real neural networks and found that it rises until it reaches about $2/h$ and then hovers there while the loss keeps falling. They called this the ``edge of stability,'' and it is the same $h < 2/\lambda_{\max}$ condition from \S8.1.
+
+The analogy does have limits. Real losses have many minima and saddles, so the linearization only describes the end of training. Real training uses stochastic gradients from small batches of data, so each step is Euler's method plus noise. The most popular optimizer, Adam, gives each direction its own step size, which is roughly an attempt to undo stiffness. Other methods also have their own ODEs; for example, Nesterov's method behaves like a damped oscillator whose friction fades like $3/t$ \cite{su}. Finally, the same Euler step appears inside networks themselves, since a residual layer computes $x_{\ell+1} = x_\ell + f(x_\ell)$ \cite{chen}. Haber and Ruthotto \cite{haber} used this to design networks that are stable in the ODE sense, and since I am interested in machine learning security, this is the direction I would most like to explore next, because a network that amplifies small input changes is exactly what an adversarial attack exploits.
+
+\section{Conclusion}
+
+Before this project, I thought of the learning rate and momentum as settings you tune by guessing. After working through the math, it is clear that both come straight out of this course. Gradient descent is Euler's method on the gradient flow, so the learning rate has to satisfy $h < 2/\lambda_{\max}$, and an ill-conditioned loss is a stiff equation that makes that condition painful. Momentum turns the gradient flow into a damped spring, and its characteristic equation tells us exactly which $\beta$ is critically damped and therefore fastest.
+
+\begin{thebibliography}{9}
+\small
+
+\bibitem{bbm}
+J.~R. Brannan, W.~E. Boyce, and M.~A. McKibben.
+\newblock \emph{Differential Equations: An Introduction to Modern Methods and Applications}, 3rd ed.
+\newblock Wiley, 2015.
+
+\bibitem{chen}
+R.~T.~Q. Chen, Y.~Rubanova, J.~Bettencourt, and D.~Duvenaud.
+\newblock Neural ordinary differential equations.
+\newblock In \emph{Advances in Neural Information Processing Systems 31}, 2018.
+
+\bibitem{cohen}
+J.~M. Cohen, S.~Kaur, Y.~Li, J.~Z. Kolter, and A.~Talwalkar.
+\newblock Gradient descent on neural networks typically occurs at the edge of stability.
+\newblock In \emph{International Conference on Learning Representations}, 2021.
+
+\bibitem{dlbook}
+I.~Goodfellow, Y.~Bengio, and A.~Courville.
+\newblock \emph{Deep Learning}, Chapters 4 and 8.
+\newblock MIT Press, 2016.
+
+\bibitem{haber}
+E.~Haber and L.~Ruthotto.
+\newblock Stable architectures for deep neural networks.
+\newblock \emph{Inverse Problems}, 34(1):014004, 2018.
+
+\bibitem{polyak}
+B.~T. Polyak.
+\newblock Some methods of speeding up the convergence of iteration methods.
+\newblock \emph{USSR Computational Mathematics and Mathematical Physics}, 4(5):1--17, 1964.
+
+\bibitem{qian}
+N.~Qian.
+\newblock On the momentum term in gradient descent learning algorithms.
+\newblock \emph{Neural Networks}, 12(1):145--151, 1999.
+
+\bibitem{su}
+W.~Su, S.~Boyd, and E.~J. Cand\`es.
+\newblock A differential equation for modeling Nesterov's accelerated gradient method: theory and insights.
+\newblock \emph{Journal of Machine Learning Research}, 17(153):1--43, 2016.
+
+\end{thebibliography}
+
+\end{document}
